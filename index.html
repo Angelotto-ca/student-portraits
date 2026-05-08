@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>学生行为画像雷达分类器</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'PingFang SC', sans-serif; background: #f4f7f9; padding: 20px; color: #333; }
+        .container { max-width: 950px; margin: 0 auto; background: white; padding: 30px; border-radius: 15px; box-shadow: 0 4px 25px rgba(0,0,0,0.1); }
+        h2 { text-align: center; color: #2c3e50; margin-bottom: 5px; }
+        .subtitle { text-align: center; color: #7f8c8d; font-size: 14px; margin-bottom: 25px; }
+        .layout { display: flex; gap: 30px; align-items: flex-start; }
+        .chart-area { flex: 1.2; position: relative; }
+        .controls-area { flex: 1; background: #f8f9fa; padding: 20px; border-radius: 10px; }
+        .slider-group { margin-bottom: 20px; }
+        .slider-group label { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 8px; font-weight: bold; }
+        input[type=range] { width: 100%; cursor: pointer; }
+        .result-card { margin-top: 20px; padding: 15px; border-radius: 8px; border-left: 5px solid #409eff; background: #ecf5ff; }
+        .persona-name { font-size: 18px; font-weight: bold; color: #409eff; margin-bottom: 8px; }
+        .persona-desc { font-size: 13px; color: #606266; line-height: 1.6; }
+        .val-tag { background: #67c23a; color: white; padding: 2px 8px; border-radius: 4px; font-size: 12px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>学生多维行为画像雷达</h2>
+    <div class="subtitle">基于 K-Means 聚类模型驱动</div>
+
+    <div class="layout">
+        <div class="chart-area">
+            <canvas id="radarChart"></canvas>
+            <div id="resultCard" class="result-card">
+                <div id="pName" class="persona-name">正在匹配画像...</div>
+                <div id="pDesc" class="persona-desc">调节右侧真实数值，查看学生画像。</div>
+            </div>
+        </div>
+
+        <div class="controls-area">
+            <div class="slider-group">
+                <label>先修成绩 (0-100) <span class="val-tag" id="v1t">75分</span></label>
+                <input type="range" id="v1" min="0" max="100" step="1" value="75">
+            </div>
+            <div class="slider-group">
+                <label>到课率 (0-1) <span class="val-tag" id="v2t">0.90</span></label>
+                <input type="range" id="v2" min="0" max="1" step="0.01" value="0.90">
+            </div>
+            <div class="slider-group">
+                <label>作业作答率 (0-1) <span class="val-tag" id="v3t">0.95</span></label>
+                <input type="range" id="v3" min="0" max="1" step="0.01" value="0.95">
+            </div>
+            <div class="slider-group">
+                <label>期末成绩 (0-100) <span class="val-tag" id="v4t">75分</span></label>
+                <input type="range" id="v4" min="0" max="100" step="1" value="75">
+            </div>
+            
+            <p style="font-size: 11px; color: #999; margin-top: 15px; line-height: 1.4;">
+                * 算法内部采用 Z-Score 标准化，通过计算欧氏距离匹配最近的聚类中心。
+            </p>
+        </div>
+    </div>
+</div>
+
+<script>
+    // 统计参数：根据 578 份真实样本的特征估算得出
+    const stats = {
+        score1: { mu: 74.3, sigma: 13.9 },
+        attend: { mu: 0.88, sigma: 0.14 },
+        hw:     { mu: 0.93, sigma: 0.11 },
+        score3: { mu: 73.2, sigma: 13.4 }
+    };
+
+    // 基于 SPSS 输出的最终聚类中心点 (四维度：先修，到课，作业，期末)
+    const clusters = [
+        { id: 1, name: "态度端正但吃力型 (苦学组)", center: [-0.807, 0.121, 0.263, -0.844], desc: "绝不逃课，按时交作业，态度端正。但可能受限基础薄弱或方法不对，成绩偏低，需重点提供针对性学业辅导。" },
+        { id: 2, name: "严重逃课型 (边缘组)", center: [-0.624, -3.166, -1.530, -0.351], desc: "游离于课堂之外。极少到课，作业完成度差，但凭借一定基础或突击避免了严重挂科。需排查隐性心理或校外安全隐患。" },
+        { id: 3, name: "优秀模范型 (学霸组)", center: [0.701, 0.396, 0.346, 0.728], desc: "班级的“学霸组”。基础扎实，出勤状况与作业完成情况优异，期末考核优异。无需过多行政干预，建议通过竞赛引导。" },
+        { id: 4, name: "全面崩盘型 (极危组)", center: [-1.564, -3.162, -5.749, -1.360], desc: "🚨 极度高危！全维度严重落后，作业几乎为零，已处于实质性放弃状态。需立即联合教务与辅导员触发最高级别学业干预！" },
+        { id: 5, name: "作业懈怠型 (中下游组)", center: [-0.268, -0.448, -1.487, -0.491], desc: "存在明显拖延症或学习懈怠。平时极不爱写作业，靠考前突击勉强应付。建议教师加强日常截止日期的过程管理。" }
+    ];
+
+    const ctx = document.getElementById('radarChart').getContext('2d');
+    const myRadarChart = new Chart(ctx, {
+        type: 'radar',
+        data: {
+            labels: ['先修成绩', '到课率', '作业作答', '期末成绩'],
+            datasets: [{
+                label: '当前表现 (Z-Score 标准化)',
+                data: [0, 0, 0, 0],
+                backgroundColor: 'rgba(64, 158, 255, 0.2)',
+                borderColor: '#409eff',
+                pointBackgroundColor: '#409eff',
+                pointBorderColor: '#fff',
+                borderWidth: 2
+            }]
+        },
+        options: {
+            scales: { r: { suggestedMin: -4, suggestedMax: 2 } },
+            plugins: { legend: { display: false } }
+        }
+    });
+
+    const inputs = ['v1', 'v2', 'v3', 'v4'].map(id => document.getElementById(id));
+
+    function update() {
+        const raw = inputs.map(i => parseFloat(i.value));
+        
+        // 转换逻辑：将前端拉动的直观数值，后台转化为 Z-Score 参与距离计算
+        const zScores = [
+            (raw[0] - stats.score1.mu) / stats.score1.sigma,
+            (raw[1] - stats.attend.mu) / stats.attend.sigma,
+            (raw[2] - stats.hw.mu)     / stats.hw.sigma,
+            (raw[3] - stats.score3.mu) / stats.score3.sigma
+        ];
+
+        // 更新 UI 标签 (对小数点进行优雅化处理)
+        document.getElementById('v1t').innerText = raw[0] + '分';
+        document.getElementById('v2t').innerText = raw[1].toFixed(2);
+        document.getElementById('v3t').innerText = raw[2].toFixed(2);
+        document.getElementById('v4t').innerText = raw[3] + '分';
+
+        // 更新雷达图
+        myRadarChart.data.datasets[0].data = zScores;
+        myRadarChart.update();
+
+        // 欧氏距离计算：找到多维空间中最接近的群体特征
+        let minDistance = Infinity;
+        let matched = clusters[2]; // 默认值
+
+        clusters.forEach(c => {
+            const dist = Math.sqrt(c.center.reduce((sum, val, idx) => sum + Math.pow(val - zScores[idx], 2), 0));
+            if (dist < minDistance) {
+                minDistance = dist;
+                matched = c;
+            }
+        });
+
+        // 动态修改提示卡的颜色（针对极危群体做醒目变色）
+        const rCard = document.getElementById('resultCard');
+        const pName = document.getElementById('pName');
+        if(matched.id === 4) {
+            rCard.style.borderLeftColor = '#f56c6c';
+            rCard.style.backgroundColor = '#fef0f0';
+            pName.style.color = '#f56c6c';
+        } else if (matched.id === 2 || matched.id === 5) {
+            rCard.style.borderLeftColor = '#e6a23c';
+            rCard.style.backgroundColor = '#fdf6ec';
+            pName.style.color = '#e6a23c';
+        } else {
+            rCard.style.borderLeftColor = '#409eff';
+            rCard.style.backgroundColor = '#ecf5ff';
+            pName.style.color = '#409eff';
+        }
+
+        pName.innerText = matched.name;
+        document.getElementById('pDesc').innerText = matched.desc;
+    }
+
+    inputs.forEach(i => i.addEventListener('input', update));
+    update();
+</script>
+</body>
+</html>
